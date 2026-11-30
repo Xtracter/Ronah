@@ -1,5 +1,6 @@
 package com.crazedout.ronah.auth;
 
+import com.crazedout.ronah.RonahHttpServer;
 import com.crazedout.ronah.util.WildcardMatcher;
 
 import java.net.Socket;
@@ -52,16 +53,17 @@ public class ClientAccess {
         String ip = s.getInetAddress().toString();
         if(ip.startsWith("/")) ip=ip.substring(1);
         for(String c: getInstance().clients){
-            System.out.println(c + " " + ip);
-            if(WildcardMatcher.matches(ip,c)) {
+            if(WildcardMatcher.matches(ip.trim(),c)) {
                 if(!getInstance().cached.contains(ip)) {
                     getInstance().cached.add(ip);
-                    logger.info("Accepting:" + ip);
+                    if(RonahHttpServer.verbose) {
+                        logger.info("Accepting:" + ip);
+                    }
                 }
                 return true;
             }
         }
-        logger.info("Ronah Deny:" + ip);
+        if(RonahHttpServer.verbose) {logger.info("Ronah Deny:" + ip);}
         return false;
     }
 
@@ -70,6 +72,10 @@ public class ClientAccess {
             instance = new ClientAccess();
         }
         return instance;
+    }
+
+    public static void main(String[] args){
+        System.out.println(WildcardMatcher.matches("192.145.34.55","192.*"));
     }
 
 }

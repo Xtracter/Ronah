@@ -83,7 +83,6 @@ public final class Repository extends ArrayList<com.crazedout.ronah.service.Serv
                 parentPath = parent.path();
                 if(parentPath.endsWith("/")) parentPath = parent.path().substring(0,parent.path().length()-1);
                 if(!allowClientIP(request.getSocketAddress(),parent)) {
-                    System.out.println(s.getName());
                     request.getResponse().forbidden().send();
                     return;
                 }

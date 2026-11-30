@@ -1,7 +1,6 @@
 package com.crazedout.ronah.service;
 
 import com.crazedout.ronah.Repository;
-import com.crazedout.ronah.RonahHttpServer;
 import com.crazedout.ronah.annotation.*;
 import com.crazedout.ronah.request.HttpRequest;
 
@@ -174,7 +173,7 @@ public class AdminService extends AutoRegisterService {
                 (passwd=System.getProperty("ronah.admin.passwd"))!=null){
             addUser(user,passwd);
         }else {
-            RonahHttpServer.logger.warning("Using default user and passwd for AdminService.");
+            //RonahHttpServer.logger.warning("Using default user and passwd for AdminService.");
             addUser("admin", "admin");
         }
     }

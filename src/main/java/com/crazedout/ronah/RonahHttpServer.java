@@ -116,7 +116,9 @@ public final class RonahHttpServer {
      */
     public void start(int port) {
 
-        logger.info("Starting Ronah REST server on port:" + port);
+        if(RonahHttpServer.verbose) {
+            logger.info("Starting Ronah REST server on port:" + port);
+        }
         try{
             ClientCounter counter = new ClientCounter();
             serverSocket = secure?createServerSocket(port):new ServerSocket(port);
@@ -130,7 +132,9 @@ public final class RonahHttpServer {
         }catch(IOException ex){
             System.err.println(ex.getMessage());
         }
-        logger.info("Ronah exiting cleanly..");
+        if(RonahHttpServer.verbose) {
+            logger.info("Ronah exiting cleanly..");
+        }
     }
 
     /**
