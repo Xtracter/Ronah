@@ -45,7 +45,6 @@ public final class HttpHandler {
             parseRequest(s.getInputStream(), s.getOutputStream(), (InetSocketAddress) s.getRemoteSocketAddress());
             s.close();
         }catch(Exception ex){
-            ex.printStackTrace(System.out);
             RonahHttpServer.logger.warning("Global: " + ex.getMessage());
             if(RonahHttpServer.verbose) ex.printStackTrace(System.err);
         }
