@@ -123,6 +123,8 @@ public final class RonahHttpServer {
                 running = true;
                 listenerThread = new Thread(() -> acceptClients(listener, counter),
                         "Ronah-listener-" + listener.getLocalPort());
+                // Embedded startup may be invoked by a daemon coordinator.
+                listenerThread.setDaemon(false);
                 listenerThread.start();
                 if (verbose) logger.info("Ronah REST server listening on port:" + port);
                 return listenerThread;
