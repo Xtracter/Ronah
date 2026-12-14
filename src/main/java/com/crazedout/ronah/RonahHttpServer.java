@@ -1,4 +1,5 @@
 package com.crazedout.ronah;
+
 /*
  * Ronah REST Server
  * Copyright (c) 2026 Fredrik Roos.
@@ -17,7 +18,6 @@ package com.crazedout.ronah;
  *
  * mail: info@crazedout.com
  */
-
 import com.crazedout.ronah.api.APIService;
 import com.crazedout.ronah.auth.ClientAccess;
 import com.crazedout.ronah.service.AdminService;
@@ -27,142 +27,193 @@ import javax.net.ssl.SSLServerSocketFactory;
 import java.io.IOException;
 import java.net.*;
 import java.util.UUID;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.*;
 
-/**
- * Ronah REST Server
- * Version: 0.9
- * Basic HTTP REST server for easy setup and handling.
- * Date 2026-02-01
- * Author: Fredrik Roos
- * License: GPL
- * Contact: info@crazedout.com
- */
-
+/** Ronah REST Server, version 1.0. */
 public final class RonahHttpServer {
-
     public static final String server = "Ronah";
     public static final String version = "1.0";
     private final String key;
-
     public static final Logger logger = Logger.getLogger(RonahHttpServer.class.getName());
-    private boolean running=true;
+    private volatile boolean running;
     public static boolean verbose;
     private volatile ServerSocketFactory serverSocketFactory;
     private volatile boolean secure;
     private ServerSocket serverSocket;
+    private Thread listenerThread;
+    private final Object lifecycleLock = new Object();
+    private final Map<Thread, Socket> clients = new ConcurrentHashMap<>();
     private final APIService apiService;
     private final AdminService adminService;
 
     public static class ClientCounter {
-
-        int max = System.getProperty("ronah.max.clients")!=null?
-                Integer.parseInt(System.getProperty("ronah.max.clients")):100;
+        int max = System.getProperty("ronah.max.clients") != null ?
+                Integer.parseInt(System.getProperty("ronah.max.clients")) : 100;
         volatile int current = 0;
-
-        public synchronized boolean add(){
-            if(current+1>=max) return false;
-            else current++;
+        public synchronized boolean add() {
+            if (current + 1 >= max) return false;
+            current++;
             return true;
         }
-        public synchronized void remove(){
-            current--;
-        }
-
-        public int getCount(){
-            return current;
-        }
+        public synchronized void remove() { current--; }
+        public int getCount() { return current; }
     }
 
-    /**
-     * Create an instance of Ronah on port.
-     * For TLS set VM options: -Djavax.net.ssl.keyStore=server.jks -Djavax.net.ssl.keyStorePassword=passwd
-     * APIService is added by default.
-     */
-    public RonahHttpServer(){
+    public RonahHttpServer() {
         key = UUID.randomUUID().toString();
-        verbose = System.getProperty("ronah.verbose") != null && "true".equals(System.getProperty("ronah.verbose"));
-        if(verbose) logger.info("Verbose=true");
+        verbose = "true".equals(System.getProperty("ronah.verbose"));
+        if (verbose) logger.info("Verbose=true");
         apiService = new APIService();
         adminService = new AdminService();
     }
 
-    /**
-     * Removes the APIService for Web API.
-     */
-    public AdminService removeAdminService(){
+    public AdminService removeAdminService() {
         Repository.removeService(adminService);
         return adminService;
     }
 
-    /**
-     * Removes the APIService for Web API.
-     */
-    public APIService removeAPIService(){
+    public APIService removeAPIService() {
         Repository.removeService(apiService);
         return apiService;
     }
 
     private ServerSocket createServerSocket(int port) throws IOException {
-        ServerSocket serv = serverSocketFactory.createServerSocket();
-        serv.setReuseAddress(true);
-        serv.bind(new InetSocketAddress(port));
-        return serv;
+        ServerSocketFactory factory = serverSocketFactory != null
+                ? serverSocketFactory : ServerSocketFactory.getDefault();
+        ServerSocket socket = factory.createServerSocket();
+        try {
+            socket.setReuseAddress(true);
+            socket.bind(new InetSocketAddress(port));
+            return socket;
+        } catch (IOException | RuntimeException ex) {
+            try { socket.close(); } catch (IOException closeEx) { ex.addSuppressed(closeEx); }
+            throw ex;
+        }
     }
 
-    /**
-     * Start Ronah server on port.
-     * @param port TCP/IP port.
-     */
+    /** Original blocking API retained for standalone callers. */
     public void start(int port) {
-
-        if(RonahHttpServer.verbose) {
-            logger.info("Starting Ronah REST server on port:" + port);
+        try {
+            Thread thread = bindAndStart(port);
+            thread.join();
+        } catch (IOException ex) {
+            throw new IllegalStateException("Could not start Ronah on port " + port, ex);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Ronah start interrupted; call stop()", ex);
         }
-        try{
+    }
+
+    /** Embedded API: returns only after the socket has been successfully bound. */
+    public void startAsync(int port) throws IOException {
+        bindAndStart(port);
+    }
+
+    private Thread bindAndStart(int port) throws IOException {
+        synchronized (lifecycleLock) {
+            if (serverSocket != null)
+                throw new IllegalStateException("Stop Ronah before restarting");
             ClientCounter counter = new ClientCounter();
-            serverSocket = secure?createServerSocket(port):new ServerSocket(port);
-            while(running) {
-                Socket s = serverSocket.accept();
-                if(ClientAccess.allowed(s)) {
-                    s.setReuseAddress(true);
-                    (new Thread(() -> new HttpHandler(s, counter))).start();
+            ServerSocket listener = createServerSocket(port);
+            try {
+                serverSocket = listener;
+                running = true;
+                listenerThread = new Thread(() -> acceptClients(listener, counter),
+                        "Ronah-listener-" + listener.getLocalPort());
+                listenerThread.start();
+                if (verbose) logger.info("Ronah REST server listening on port:" + port);
+                return listenerThread;
+            } catch (RuntimeException | Error ex) {
+                running = false;
+                try { listener.close(); } catch (IOException closeEx) { ex.addSuppressed(closeEx); }
+                serverSocket = null;
+                listenerThread = null;
+                throw ex;
+            }
+        }
+    }
+
+    private void acceptClients(ServerSocket listener, ClientCounter counter) {
+        try {
+            while (running && !listener.isClosed()) {
+                Socket socket = listener.accept();
+                boolean handedOff = false;
+                try {
+                    if (!running || !ClientAccess.allowed(socket)) continue;
+                    Thread worker = new Thread(() -> {
+                        try {
+                            if (!socket.isClosed()) new HttpHandler(socket, counter);
+                        } finally {
+                            closeClient(socket);
+                            clients.remove(Thread.currentThread());
+                        }
+                    }, "Ronah-client");
+                    clients.put(worker, socket);
+                    try {
+                        worker.start();
+                        handedOff = true;
+                    } finally {
+                        if (!handedOff) clients.remove(worker);
+                    }
+                } finally {
+                    if (!handedOff) closeClient(socket);
                 }
             }
-        }catch(IOException ex){
-            System.err.println(ex.getMessage());
-        }
-        if(RonahHttpServer.verbose) {
-            logger.info("Ronah exiting cleanly..");
+        } catch (IOException | RuntimeException ex) {
+            if (running) logger.log(Level.SEVERE, "Ronah listener failed", ex);
+        } finally {
+            running = false;
+            try { listener.close(); }
+            catch (IOException ex) { logger.log(Level.WARNING, "Ronah listener close failed", ex); }
         }
     }
 
-    /**
-     * Stops the server
-     * @throws IOException Exception
-     */
+    private static void closeClient(Socket socket) {
+        try { socket.close(); }
+        catch (IOException ex) { logger.log(Level.FINE, "Ronah client close failed", ex); }
+    }
+
+    /** Stops and joins listener and handler threads. On timeout retain state for retry. */
     public void stop() throws IOException {
-        running = false;
-        serverSocket.close();  // This unblocks accept()
+        synchronized (lifecycleLock) {
+            running = false;
+            long timeout = Math.max(1L, Long.getLong("xia.service.shutdown.timeout.ms", 30000L));
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
+            if (serverSocket != null) serverSocket.close();
+            try {
+                if (listenerThread != null) {
+                    listenerThread.join(timeout);
+                    if (listenerThread.isAlive()) throw new IOException("Ronah listener did not stop");
+                }
+                for (Socket socket : clients.values()) closeClient(socket);
+                for (Thread worker : clients.keySet()) {
+                    if (worker == Thread.currentThread())
+                        throw new IOException("Stop Ronah from outside its request handler");
+                    worker.join(Math.max(1L, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())));
+                    if (worker.isAlive()) throw new IOException("Ronah client did not stop");
+                }
+                if (!clients.isEmpty()) throw new IOException("Ronah still has active clients");
+                serverSocket = null;
+                listenerThread = null;
+                if (verbose) logger.info("Ronah stopped");
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Ronah shutdown interrupted", ex);
+            }
+        }
     }
 
-    /**
-     * Get the unique UUID of this server
-     * @return String unique ket/id.
-     */
-    @SuppressWarnings("unused")
-    public String getKey(){
-        return key;
-    }
+    public boolean isRunning() { return running; }
+    public String getKey() { return key; }
 
-
-    /**
-     * Setting the ServerSocketFactory used to create a ServerSocket.
-     * @param factory ServerSocketFactory
-     */
     public void setServerSocketFactory(ServerSocketFactory factory) {
-        this.serverSocketFactory = factory;
-        this.secure = factory instanceof SSLServerSocketFactory;
+        synchronized (lifecycleLock) {
+            if (serverSocket != null) throw new IllegalStateException("Stop Ronah before configuring TLS");
+            this.serverSocketFactory = factory;
+            this.secure = factory instanceof SSLServerSocketFactory;
+        }
     }
-
 }
