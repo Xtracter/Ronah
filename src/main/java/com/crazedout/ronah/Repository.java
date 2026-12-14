@@ -162,8 +162,10 @@ public final class Repository extends ArrayList<com.crazedout.ronah.service.Serv
              }else if((an instanceof GET g) && pathEquals(request, g.path(), parentPath,g.ignoreParentPath())) {
                  handleGET(s,request,g,method);
                  sent = true;
-             }else if((an instanceof POST p) && pathEquals(request, p.path(), parentPath,
-                     p.ignoreParentPath())) {
+             }else if ((an instanceof POST p) &&
+                     "POST".equals(request.getMethod()) &&
+                     pathEquals(request, p.path(), parentPath,
+                             p.ignoreParentPath())) {
                  handlePOST(s,request,p,method);
                  sent=true;
              }
@@ -176,12 +178,14 @@ public final class Repository extends ArrayList<com.crazedout.ronah.service.Serv
     void handlePOST(com.crazedout.ronah.service.Service s,HttpRequest request,POST p, Method method)
             throws InvocationTargetException, IllegalAccessException{
 
-        if(p.useBasicAuth()){
-            User user;
-            if(authenticate(request)==null){
+        if (p.useBasicAuth()) {
+            User user = authenticate(request);
+
+            if (user == null) {
                 request.getResponse().auth(p.basicAuthRealm()).send();
                 return;
             }
+            request.setUser(user);
         }
         request.getResponse().setContentType(p.response());
         Parameter[] params = method.getParameters();
@@ -239,12 +243,15 @@ public final class Repository extends ArrayList<com.crazedout.ronah.service.Serv
     void handleGET(com.crazedout.ronah.service.Service s, HttpRequest request, GET g, Method method) throws
             InvocationTargetException, IllegalAccessException {
 
-        if(g.useBasicAuth()){
-            User user;
-            if(authenticate(request)==null){
+        if (g.useBasicAuth()) {
+            User user = authenticate(request);
+
+            if (user == null) {
                 request.getResponse().auth(g.basicAuthRealm()).send();
                 return;
             }
+
+            request.setUser(user);
         }
         request.getResponse().setContentType(g.response());
         Parameter[] params = method.getParameters();
