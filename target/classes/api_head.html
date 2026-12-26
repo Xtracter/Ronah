@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ronah API Explorer</title>
+<style>
+:root{color-scheme:light;--bg:#f4f6fa;--panel:#fff;--line:#dce2eb;--ink:#17283b;--muted:#586a80;--accent:#175da5;--accent-hover:#104a86;--soft:#eaf2fe;--code:#152537;--code-ink:#e6edf7;--green:#107051;--blue:#135bb4;--orange:#946000;--red:#bd3348;--focus:#2d78cf;--shadow:0 2px 6px #20354a0a}
+:root[data-theme=dark]{color-scheme:dark;--bg:#101822;--panel:#182433;--line:#34465a;--ink:#e1eaf5;--muted:#a0b2c7;--accent:#357dd1;--accent-hover:#276cb9;--soft:#223c57;--code:#0e1721;--code-ink:#e6edf7;--green:#65d5aa;--blue:#8dc0ff;--orange:#edbc6c;--red:#ff95a4;--focus:#92c8ff;--shadow:none}
+*{box-sizing:border-box} [hidden]{display:none!important}
+body{margin:0;font:14px/1.5 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink)}
+button,input,textarea,select{font:inherit;color:inherit} button{cursor:pointer} button:disabled{opacity:.48;cursor:not-allowed}
+button,input,select,textarea{border:1px solid var(--line);border-radius:7px;background:var(--panel)} input,textarea,select{padding:9px 11px;width:100%;min-width:0} input[type=checkbox]{width:auto;margin:0} input[type=file]{padding:6px}
+button{padding:8px 13px;font-weight:600;white-space:nowrap} button:hover:not(:disabled){background:var(--soft)} button.primary{background:var(--accent);border-color:var(--accent);color:white} button.primary:hover:not(:disabled){background:var(--accent-hover)} button.danger{color:var(--red)}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px} textarea{resize:vertical;min-height:84px} textarea.code{font:13px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:2}
+h1,h2,h3,p{margin:0} h1{font-size:21px;letter-spacing:-.4px} h2{font-size:21px;line-height:1.28;overflow-wrap:anywhere} h3{font-size:15px} small,.muted{color:var(--muted)} small{font-size:12px}
+header.topbar{height:64px;background:#122d49;color:#fff;display:flex;align-items:center;justify-content:space-between;padding:0 28px;gap:12px;position:sticky;top:0;z-index:5;box-shadow:0 2px 12px #112c471c}
+.brand{display:flex;align-items:center;gap:12px;min-width:0}.mark{width:34px;height:34px;display:grid;place-items:center;background:#286eb1;border:1px solid #6fa7dc;border-radius:8px;font-size:23px;font-weight:800;flex:none}.brand small{display:block;color:#b9c9dc;line-height:1.2}.topbar button{background:#1b3b5d;color:#eef6ff;border-color:#48627e}
+.shell{max-width:1700px;margin:auto;display:grid;grid-template-columns:300px minmax(0,1fr);gap:22px;padding:24px 28px;align-items:start}
+.sidebar{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;position:sticky;top:88px;max-height:calc(100vh - 110px);display:flex;flex-direction:column;box-shadow:var(--shadow)}
+.sidebar-header{padding:17px 16px 13px;border-bottom:1px solid var(--line)}.sidebar-header h3{margin-bottom:10px}.sidebar-header small{display:block;margin-top:8px}
+#endpoint-list{overflow:auto;min-height:0;padding:8px}.group-name{font-size:12px;color:var(--muted);font-weight:700;padding:10px 8px 4px;overflow-wrap:anywhere}
+.endpoint{display:grid;grid-template-columns:56px minmax(0,1fr);gap:8px;align-items:center;text-align:left;width:100%;border:1px solid transparent;border-radius:7px;padding:10px 7px;background:transparent;font-weight:500;white-space:normal;margin-bottom:2px}
+.endpoint.active{background:var(--soft);border-color:var(--line)}.endpoint .route{font:12px/1.4 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}.endpoint .label{display:block;font:12px/1.4 system-ui,sans-serif;color:var(--muted);margin-top:3px;overflow-wrap:anywhere}
+.verb{display:inline-flex;align-items:center;justify-content:center;align-self:start;border-radius:5px;font:700 11px/1.6 ui-monospace,Consolas,monospace;padding:3px 7px;color:var(--muted);background:var(--bg)}.verb.GET{color:var(--green)}.verb.POST{color:var(--blue)}.verb.OPTIONS{color:var(--orange)}
+#workspace{min-width:0;display:grid;gap:16px}.view{display:contents}.page-title{padding:5px 1px 2px}.page-title .section-kicker{color:var(--muted);font-size:12px;margin-bottom:5px}.headline{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:5px 0 7px}.headline code{font:13px/1.5 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}.page-title p{color:var(--muted);overflow-wrap:anywhere}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);overflow:hidden;min-width:0}.panel-head{padding:15px 19px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.panel-content{padding:18px 19px;display:grid;gap:16px}
+.heading-row,.actions,.inline{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.heading-row{justify-content:space-between}.url-bar{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:9px}.url-bar input{font-family:ui-monospace,Consolas,monospace;background:var(--bg)}.field{display:grid;gap:6px;min-width:0}.field label{font-weight:600;font-size:13px;overflow-wrap:anywhere}.field .sub{font-weight:400;color:var(--muted)}.columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.paramrow{display:grid;grid-template-columns:auto minmax(0,1fr);gap:7px;align-items:center}.paramrow label{grid-column:1/-1}.paramrow input[type=text]{min-width:0}
+.section{display:grid;gap:9px}.section+.section{padding-top:14px;border-top:1px solid var(--line)}
+details{border:1px solid var(--line);border-radius:8px;min-width:0} summary{padding:11px 12px;cursor:pointer;font-weight:600} .details-body{padding:0 12px 12px;display:grid;gap:10px}.callout{border-left:3px solid var(--accent);background:var(--soft);padding:9px 12px;color:var(--ink);border-radius:5px;font-size:13px;overflow-wrap:anywhere}.error{color:var(--red);font-size:13px;overflow-wrap:anywhere}.ok{color:var(--green)}
+.status{font-size:13px;font-weight:650;padding:4px 9px;border-radius:5px;background:var(--bg);color:var(--muted)}.status.success{color:var(--green)}.status.failure{color:var(--red)}
+.stats{display:flex;gap:15px;color:var(--muted);font-size:12px;flex-wrap:wrap}.response-text{min-height:180px;max-height:500px;overflow:auto;background:var(--code);color:var(--code-ink);padding:16px;border-radius:8px;margin:0;font:13px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}.empty{color:var(--muted);text-align:center;padding:36px 16px}.response-tabs{display:flex;gap:8px}.response-tabs button[aria-pressed=true]{background:var(--soft);border-color:var(--accent)}.copy-note{min-height:19px;color:var(--muted);font-size:12px}.footnote{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+@media(max-width:850px){.shell{grid-template-columns:1fr;padding:14px;gap:15px}.sidebar{position:static;max-height:300px}.topbar{padding:0 14px;position:static}.brand h1{font-size:18px}#endpoint-list{max-height:185px}.panel-content{padding:14px}.panel-head{padding:13px 14px}}
+@media(max-width:530px){.columns{grid-template-columns:1fr}.url-bar{grid-template-columns:auto minmax(0,1fr)}.url-bar .primary{grid-column:1/-1;width:100%}.topbar small{display:none}.topbar button{padding:7px 9px}.actions button{flex:1}.response-tabs{flex-wrap:wrap}}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><div class="mark" aria-hidden="true">R</div><div><h1>Ronah API Explorer</h1><small>REST development console</small></div></div>
+  <button type="button" id="theme" aria-pressed="false">Dark mode</button>
+</header>
+<div class="shell">
+  <aside class="sidebar" aria-label="API endpoints">
+    <div class="sidebar-header"><h3>Endpoints</h3><input id="filter" type="search" placeholder="Filter by name, method or path" aria-label="Filter endpoints"><small id="endpoint-count" aria-live="polite"></small></div>
+    <nav id="endpoint-list" aria-label="Available endpoints"></nav>
+  </aside>
+  <main id="workspace"><div class="panel empty">Loading API endpoints…</div></main>
+</div>
+<noscript><p class="empty">The API Explorer requires JavaScript to send requests.</p></noscript>
+<div id="ronah-metadata" hidden>

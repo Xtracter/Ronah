@@ -1,0 +1,681 @@
+--- a/src/main/java/com/crazedout/ronah/HttpHandler.java
++++ b/src/main/java/com/crazedout/ronah/HttpHandler.java
+@@ -26,7 +26,7 @@
+ import java.io.*;
+ import java.net.InetSocketAddress;
+ import java.net.Socket;
+-import java.util.StringTokenizer;
++import java.nio.charset.StandardCharsets;
+ 
+ /**
+  * This class acts as parser for incoming HTTP calls.
+@@ -73,18 +73,13 @@
+                 if(request==null) {
+                     RonahHttpServer.logger.info(sockAddr + " " + line);
+                     request = new HttpRequest(sockAddr,line.toString(),in,out);
++                    line.setLength(0);
++                    continue;
+                 }
+                 if(line.isEmpty()) break;
+-                if(line.toString().contains(":")){
+-                    StringTokenizer t = new StringTokenizer(line.toString(),":", false);
+-                    String key = t.nextToken();
+-                    StringBuilder val = new StringBuilder();
+-                    while(t.hasMoreTokens()) {
+-                        val.append(t.nextToken().trim()).append(":");
+-                    }
+-
+-                    val = new StringBuilder(val.substring(0, val.length() - 1));
+-                    request.parseHeader(key, val.toString().trim());
++                int colon = line.indexOf(":");
++                if (colon > 0) {
++                    request.parseHeader(line.substring(0, colon).trim(), line.substring(colon + 1).trim());
+                 }
+                 line = new StringBuilder();
+             }else {
+@@ -95,17 +90,21 @@
+         if(request != null && ("POST".equals(request.getMethod())) &&
+                 request.getHeaders().get("Content-Length")!=null) {
+             int len = Integer.parseInt(request.getHeader("Content-Length"));
+-            byte[] buffer = new byte[len];
+-
+-            for (int i = 0; i < len; i++) {
+-                buffer[i] = (byte) in.read();
++            if (len < 0) throw new IOException("Negative Content-Length");
++            byte[] buffer = in.readNBytes(len);
++            if (buffer.length != len) throw new EOFException("Incomplete POST body");
++            request.setPostData(buffer);
++            String contentType = request.getHeader("Content-Type");
++            if (ContentType.MULTIPART_FORM_DATA.equalsIgnoreCase(contentType)) {
++                if (!(request.getContentType() instanceof MultipartContentType multipart)) {
++                    throw new IOException("Missing multipart boundary");
++                }
++                request.setMultiParts(RawMultipartParser.parse(buffer, multipart));
+             }
+-            request.setPostData(buffer);
+-            if(request.getHeader("Content-Type").startsWith(ContentType.MULTIPART_FORM_DATA)){
+-                request.setMultiParts(RawMultipartParser.parse(buffer, (MultipartContentType) request.getContentType()));
+-            }
+-            if(ContentType.APPLICATION_X_WWW_FORM_URLENCODED.equals(request.getHeader("Content-Type"))) {
+-                request.setQueryString(new String(buffer));
++            if (ContentType.APPLICATION_X_WWW_FORM_URLENCODED.equalsIgnoreCase(contentType)) {
++                String form = new String(buffer, StandardCharsets.UTF_8);
++                String query = request.getQueryString();
++                request.setQueryString(query == null || query.isEmpty() ? form : form + "&" + query);
+             }
+         }
+         try {
+--- a/src/main/java/com/crazedout/ronah/Repository.java
++++ b/src/main/java/com/crazedout/ronah/Repository.java
+@@ -35,11 +35,14 @@
+ import java.lang.reflect.Method;
+ import java.lang.reflect.Parameter;
+ import java.net.InetSocketAddress;
++import java.net.URLDecoder;
+ import java.nio.charset.StandardCharsets;
+ import java.util.ArrayList;
+ import java.util.Arrays;
+ import java.util.Comparator;
+ import java.util.List;
++import java.util.LinkedHashMap;
++import java.util.Map;
+ import java.util.logging.Logger;
+ 
+ import static com.crazedout.ronah.auth.BasicAuthentication.authenticate;
+@@ -73,13 +76,13 @@
+     void serv(HttpRequest request) {
+         String errMess;
+         boolean sent = false;
+-        String parentPath = "";
+         Method catchAll=null;
+         com.crazedout.ronah.service.Service catchService=null;
+         for(com.crazedout.ronah.service.Service s : getInstance()){
+             if(!s.isActive()) continue;
+-            if(s.getClass().getAnnotations().length>0){
+-                Parent parent = (Parent)s.getClass().getAnnotations()[0];
++            String parentPath = "";
++            Parent parent = s.getClass().getAnnotation(Parent.class);
++            if(parent != null){
+                 parentPath = parent.path();
+                 if(parentPath.endsWith("/")) parentPath = parent.path().substring(0,parent.path().length()-1);
+                 if(!allowClientIP(request.getSocketAddress(),parent)) {
+@@ -99,8 +102,9 @@
+                         catchService = s;
+                         logger.info("Catch all: " + s.getClass().getName() + " " + m.getName());
+                     }
+-                    if(parseMethods(s, request, m, parentPath) && !sent) {
++                    if(parseMethods(s, request, m, parentPath)) {
+                         sent = true;
++                        break;
+                     }
+                 }catch(IllegalAccessException|InvocationTargetException ex){
+                     ex.printStackTrace(System.out);
+@@ -110,6 +114,7 @@
+                     }
+                     request.getResponse().error(err).send();
+                     sent=true;
++                    break;
+                 }
+             }
+             if(sent) break;
+@@ -156,10 +161,10 @@
+     throws InvocationTargetException, IllegalAccessException {
+         boolean sent=false;
+          for(Annotation an: method.getDeclaredAnnotations()) {
+-             if((an instanceof OPTIONS o) && pathEquals(request, o.path(), parentPath, o.ignoreParentPath())) {
++             if((an instanceof OPTIONS o) && "OPTIONS".equals(request.getMethod()) && pathEquals(request, o.path(), parentPath, o.ignoreParentPath())) {
+                  handleOptions(s,request,o,method);
+                  sent=true;
+-             }else if((an instanceof GET g) && pathEquals(request, g.path(), parentPath,g.ignoreParentPath())) {
++             }else if((an instanceof GET g) && "GET".equals(request.getMethod()) && pathEquals(request, g.path(), parentPath,g.ignoreParentPath())) {
+                  handleGET(s,request,g,method);
+                  sent = true;
+              }else if ((an instanceof POST p) &&
+@@ -191,41 +196,36 @@
+         Parameter[] params = method.getParameters();
+         List<Object> args = new ArrayList<>();
+         args.add(request);
++        String contentType = request.getHeader("Content-Type");
+         for (Parameter pa : params) {
+-            if (pa.getAnnotationsByType(Param.class).length > 0) {
+-                if(ContentType.APPLICATION_X_WWW_FORM_URLENCODED.equals(request.getHeader("Content-Type"))) {
+-                    String value = request.getParameter(pa.getName().toLowerCase());
+-                    if(value!=null){
+-                        addParameterByClass(args, value, pa.getType());
+-                    }else if(p.enforceParams()){
+-                        args.add(null);
+-                    }
+-                }else if(ContentType.APPLICATION_JSON.equals(request.getHeader("Content-Type"))) {
+-                    String value = new String(request.getPostData());
+-                    JSONObject jsonObject = getJSONObject(args);
+-                    if(jsonObject==null) {
+-                        addParameterByClass(args, value, pa.getType());
+-                    }else{
+-                        try {
+-                            String val = jsonObject.getString(pa.getName());
+-                            addParameterByClass(args, val, pa.getType());
+-                        }catch(JSONException ex){
+-                            if(!p.enforceParams()) {
+-                                args.add(null);
+-                            }
++            if (!pa.isAnnotationPresent(Param.class)) continue;
++            String value = request.getPathParameter(pa.getName());
++            if (value == null && ContentType.APPLICATION_X_WWW_FORM_URLENCODED.equals(contentType)) {
++                value = request.getParameter(pa.getName());
++            } else if (value == null && ContentType.APPLICATION_JSON.equals(contentType)) {
++                JSONObject object = getJSONObject(args);
++                if (object == null) {
++                    if (request.getPostData() != null) {
++                        value = new String(request.getPostData(), StandardCharsets.UTF_8);
++                    }
++                } else {
++                    try {
++                        value = object.getString(pa.getName());
++                    } catch (JSONException ex) {
++                        // Required/optional handling is centralized below.
++                    }
++                }
++            } else if (value == null && ContentType.MULTIPART_FORM_DATA.equals(contentType)) {
++                if (request.getMultiParts() != null) {
++                    for (MultipartPart part : request.getMultiParts()) {
++                        if (pa.getName().equalsIgnoreCase(part.fields.get("name"))) {
++                            value = new String(part.body, StandardCharsets.UTF_8);
++                            break;
+                         }
+                     }
+-                }else if(request.getHeader("Content-Type")!=null &&
+-                        request.getHeader("Content-Type").startsWith(ContentType.MULTIPART_FORM_DATA)) {
+-                    for(MultipartPart part:request.getMultiParts()) {
+-                        if(pa.getName().equalsIgnoreCase(part.fields.get("name"))){
+-                            addParameterByClass(args, new String(part.body), pa.getType());
+-                        }else if(!p.enforceParams()){
+-                            args.add(null);
+-                        }
+-                    }
+-                }
+-            }
++                }
++            }
++            bindParameter(args, pa, value, p.enforceParams());
+         }
+         if(System.getProperty("ronah.debug")!=null){
+             System.out.println(args.size() + " " + method.getParameterCount());
+@@ -258,33 +258,23 @@
+         List<Object> args = new ArrayList<>();
+         args.add(request);
+         for (Parameter p : params) {
+-            if (p.getAnnotationsByType(Param.class).length > 0) {
+-                if(ContentType.APPLICATION_JSON.equals(request.getHeader("Content-Type"))) {
+-                    String value = new String(request.getPostData());
+-                    JSONObject jsonObject = getJSONObject(args);
+-                    if(jsonObject==null) {
+-                        addParameterByClass(args, value, p.getType());
+-                    }else{
+-                        try {
+-                            String val = jsonObject.getString(p.getName());
+-                            addParameterByClass(args, val, p.getType());
+-                        }catch(JSONException ex){
+-                            if(!g.enforceParams()) args.add(null);
+-                        }
+-                    }
+-                }else {
+-                    String value = request.getParameter(p.getName().toLowerCase());
+-                    if (value != null) {
+-                        addParameterByClass(args, value, p.getType());
+-                    }else if(!g.enforceParams()){
+-                        args.add(null);
+-                    }
+-                }
++            if (p.isAnnotationPresent(Param.class)) {
++                bindParameter(args, p, request.getParameter(p.getName()), g.enforceParams());
+             }
+         }
+ 
+         logger.info("Invoking method: " + method.getName());
+         method.invoke(s, args.toArray());
++    }
++
++    private void bindParameter(List<Object> args, Parameter parameter, String value, boolean required) {
++        if (value != null) {
++            addParameterByClass(args, value, parameter.getType());
++        } else if (required || parameter.getType().isPrimitive()) {
++            throw new IllegalArgumentException("Missing required parameter: " + parameter.getName());
++        } else {
++            args.add(null);
++        }
+     }
+ 
+     JSONObject getJSONObject(List<Object> args){
+@@ -329,46 +319,46 @@
+      */
+     private boolean pathEquals(HttpRequest request, String path, String parentPath, boolean ignoreParentPath){
+ 
+-        String str1 = request.getPath();
+-        String str2 = path;
+-
+-        try {
+-            if (path.contains("{")) {
+-                parsePathParams(request, str2, str1);
+-                str2 = str2.substring(0, str2.indexOf("{")) + "*";
+-            }
+-        }catch(Exception ex){
+-            // Do Nothing;
+-        }
+-
+-        if(!ignoreParentPath) str2 = parentPath + str2;
+-        if(str1.length()>1 && str1.charAt(str1.length()-1)!='/') str1+="/";
+-        if(str2.length()>1 && str2.charAt(str2.length()-1)!='/') str2+="/";
+-        return WildcardMatcher.matches(str1,str2) || (str1+"*/").equals(str2);
+-    }
+-
+-    /**
+-     * Create parameters of "path" parameters denoted by /person/[name]/[age]
+-     *
+-     * @param request Request.
+-     * @param annotPath String path from annotation.
+-     * @param reqPath String path from request.
+-     */
+-    void parsePathParams(HttpRequest request,String annotPath, String reqPath){
+-
+-        String[] aSplit = annotPath.split("/");
+-        String[] rSplit = reqPath.split("/");
+-
+-        if(aSplit.length!=rSplit.length) return;
+-
+-        String parsed;
+-        for(int i = 0; i < aSplit.length; i++){
+-            String word = aSplit[i];
+-            if(word.contains("{")){
+-                parsed = word.replace("{","").replace("}","");
+-                request.addParameter(parsed,rSplit[i].trim());
+-            }
+-        }
++        String actual = normalizePath(request.getPath());
++        String pattern = normalizePath((ignoreParentPath ? "" : parentPath) + path);
++        if (!pattern.contains("{")) {
++            return WildcardMatcher.matches(actual, pattern) || (actual + "*/").equals(pattern);
++        }
++        // A placeholder represents exactly one complete path segment.
++        String[] wanted = pattern.split("/", -1);
++        String[] received = actual.split("/", -1);
++        if (wanted.length != received.length) return false;
++        Map<String, String> captures = new LinkedHashMap<>();
++        for (int i = 0; i < wanted.length; i++) {
++            String segment = wanted[i];
++            if (segment.matches("\\{[^{}]+}")) {
++                if (received[i].isEmpty()) return false;
++                String name = segment.substring(1, segment.length() - 1);
++                String value;
++                try {
++                    // URLDecoder is form-oriented: preserve a literal '+' in a path.
++                    value = URLDecoder.decode(received[i].replace("+", "%2B"), StandardCharsets.UTF_8);
++                } catch (IllegalArgumentException ex) {
++                    return false;
++                }
++                String previous = captures.putIfAbsent(name, value);
++                if (previous != null && !previous.equals(value)) return false;
++            } else if (!WildcardMatcher.matches(received[i], segment)) {
++                return false;
++            }
++        }
++        captures.forEach(request::addPathParameter);
++        return true;
++    }
++
++    private static String normalizePath(String path) {
++        if (path.isEmpty()) return "/";
++        return path.endsWith("/") ? path : path + "/";
++    }
++
++    /** Retained for package-level callers; only commits a complete match. */
++    void parsePathParams(HttpRequest request, String annotPath, String reqPath) {
++        if (request.getPath().equals(reqPath)) pathEquals(request, annotPath, "", true);
+     }
+ 
+     /**
+--- a/src/main/java/com/crazedout/ronah/request/HttpRequest.java
++++ b/src/main/java/com/crazedout/ronah/request/HttpRequest.java
+@@ -28,10 +28,9 @@
+ import java.net.URLEncoder;
+ import java.nio.charset.Charset;
+ import java.nio.charset.StandardCharsets;
+-import java.nio.charset.UnsupportedCharsetException;
+-import java.util.HashMap;
+ import java.util.List;
+ import java.util.Map;
++import java.util.TreeMap;
+ 
+ /**
+  * Class to hold an HTTP request.
+@@ -44,6 +43,7 @@
+     private String path;
+     private String queryString;
+     private final Map<String,String> headers;
++    private final Map<String,String> pathParameters = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+     private final HttpResponse response;
+     private byte[] postData;
+     private List<MultipartPart> multipartParts;
+@@ -58,7 +58,7 @@
+      * @param out OutputStream to write to client.
+      */
+     public HttpRequest(InetSocketAddress socketAddress, String httpLine, InputStream in, OutputStream out){
+-        this.headers = new HashMap<>();
++        this.headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+         this.response = new HttpResponse(out);
+         this.socketAddress = socketAddress;
+         this.parse(httpLine);
+@@ -86,13 +86,9 @@
+         String[] tokens = line.split(" ");
+         this.method = tokens[0];
+         this.protocol = tokens[2];
+-        if(tokens[1].contains("?")) {
+-            String[] split = tokens[1].split("\\?");
+-            this.path = split[0];
+-            this.queryString = split[1];
+-        }else{
+-            this.path = tokens[1];
+-        }
++        int queryStart = tokens[1].indexOf('?');
++        this.path = queryStart < 0 ? tokens[1] : tokens[1].substring(0, queryStart);
++        this.queryString = queryStart < 0 ? null : tokens[1].substring(queryStart + 1);
+     }
+ 
+     public ContentType getContentType(){
+@@ -100,23 +96,27 @@
+     }
+ 
+     public void parseHeader(String key, String value){
+-        if(value.contains(";")){
+-            String[] vp = value.split(";");
+-            if(vp.length>0 && key.equalsIgnoreCase("content-type")){
+-                this.headers.put(key,vp[0].trim());
+-                if(vp[1].toLowerCase().contains("charset=")){
+-                    String[] cs = vp[1].split("=");
+-                    try {
+-                        this.contentType = new ContentType(vp[0], Charset.forName(cs[1]));
+-                    }catch (UnsupportedCharsetException ex){
+-                        RonahHttpServer.logger.warning("Bad Charset in Content-Type:" + cs[1]);
++        if (key.equalsIgnoreCase("Content-Type")) {
++            String[] parts = value.split(";", 2);
++            String mime = parts[0].trim();
++            headers.put(key, mime);
++            contentType = new ContentType(mime);
++            if (parts.length > 1 && ContentType.MULTIPART_FORM_DATA.equalsIgnoreCase(mime)) {
++                contentType = new MultipartContentType(parts[1].trim());
++            } else if (parts.length > 1) {
++                for (String option : parts[1].split(";")) {
++                    int eq = option.indexOf('=');
++                    if (eq > 0 && option.substring(0, eq).trim().equalsIgnoreCase("charset")) {
++                        try {
++                            contentType.setCharset(Charset.forName(option.substring(eq + 1).trim().replace("\"", "")));
++                        } catch (IllegalArgumentException ex) {
++                            RonahHttpServer.logger.warning("Bad charset in Content-Type");
++                        }
+                     }
+-                }else {
+-                    this.contentType = new MultipartContentType(vp[1].trim());
+                 }
+             }
+-        }else{
+-            this.headers.put(key,value);
++        } else {
++            headers.put(key, value);
+         }
+     }
+ 
+@@ -163,7 +163,8 @@
+      * @param value String value
+      */
+     public void addParameter(String key, String value){
+-        this.queryString+="&" + key + "=" + value;
++        String pair = URLEncoder.encode(key, charset) + "=" + URLEncoder.encode(value, charset);
++        this.queryString = queryString == null || queryString.isEmpty() ? pair : queryString + "&" + pair;
+     }
+ 
+     /**
+@@ -180,19 +181,16 @@
+      * @return value of the parameter.
+      */
+     public String getParameter(String key){
+-        try {
+-            if (queryString != null) {
+-                String[] tokens = queryString.split("&");
+-                for (String t : tokens) {
+-                    String[] pair = t.split("=");
+-                    if (key.equalsIgnoreCase(URLEncoder.encode(pair[0], charset)))
+-                        return URLDecoder.decode(pair[1], charset);
+-                }
+-            }
+-        }catch(ArrayIndexOutOfBoundsException ex){
+-            ex.printStackTrace(System.out);
+-        }
+-        return null;
++        return getParameter(key, charset);
++    }
++
++    /** Internal route bindings take precedence over query and form fields. */
++    public void addPathParameter(String key, String value) {
++        pathParameters.put(key, value);
++    }
++
++    public String getPathParameter(String key) {
++        return pathParameters.get(key);
+     }
+ 
+     public List<String> getParameterArray(String key){
+@@ -206,12 +204,14 @@
+      * @return value of the parameter.
+      */
+     public String getParameter(String key, Charset charSet){
+-        if(queryString!=null){
+-            String[] tokens = queryString.split("&");
+-            for(String t:tokens){
+-                String[] pair = t.split("=");
+-                if(key.equals(URLEncoder.encode(pair[0],charSet)))
+-                    return URLDecoder.decode(pair[1],charSet);
++        if (pathParameters.containsKey(key)) return pathParameters.get(key);
++        if (queryString != null) {
++            for (String pair : queryString.split("&", -1)) {
++                int eq = pair.indexOf('=');
++                String name = URLDecoder.decode(eq < 0 ? pair : pair.substring(0, eq), charSet);
++                if (key.equalsIgnoreCase(name)) {
++                    return eq < 0 ? "" : URLDecoder.decode(pair.substring(eq + 1), charSet);
++                }
+             }
+         }
+         return null;
+--- a/src/main/java/com/crazedout/ronah/request/multipart/MultipartPart.java
++++ b/src/main/java/com/crazedout/ronah/request/multipart/MultipartPart.java
+@@ -40,12 +40,13 @@
+         this.body = body;
+         this.fields = new HashMap<>();
+         String cp = headers.get("content-disposition");
+-        String[] tokens = cp.split(";");
+-        for(String t:tokens){
+-            if(t.contains("=")){
+-                String[] pair = t.split("=");
+-                fields.put(pair[0].trim(),pair[1].replace("\"","").trim());
+-            }
++        if (cp == null) return;
++        // Split disposition parameters outside quoted strings. A filename can contain ';' or '='.
++        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
++                ";\\s*([^=;]+)=\\s*(?:\"([^\"]*)\"|([^;]*))").matcher(cp);
++        while (m.find()) {
++            String value = m.group(2) != null ? m.group(2) : m.group(3).trim();
++            fields.put(m.group(1).trim().toLowerCase(java.util.Locale.ROOT), value);
+         }
+     }
+ 
+@@ -54,7 +55,7 @@
+      * @return true/false.
+      */
+     public boolean isFile(){
+-        return this.headers.get("content-disposition").contains("; filename=\"");
++        return fields.containsKey("filename");
+     }
+ 
+     /**
+@@ -62,14 +63,7 @@
+      * @return String filename.
+      */
+     public String getFileName(){
+-        String cd = this.headers.get("content-disposition");
+-        String[] tokens = cd.split(";");
+-        for(String t:tokens){
+-            if(t.trim().contains("filename=")){
+-                return t.trim().substring(10).replace("\"","");
+-            }
+-        }
+-        return null;
++        return fields.get("filename");
+     }
+ 
+     /**
+--- a/src/main/java/com/crazedout/ronah/request/multipart/RawMultipartParser.java
++++ b/src/main/java/com/crazedout/ronah/request/multipart/RawMultipartParser.java
+@@ -20,76 +20,92 @@
+ 
+ import com.crazedout.ronah.request.MultipartContentType;
+ 
+-import java.io.*;
+-import java.util.*;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
+ 
++/** Byte-preserving parser for regular browser multipart/form-data requests. */
+ public class RawMultipartParser {
+ 
+-    public static List<MultipartPart> parse(
+-            byte[] bodyBytes,
+-            MultipartContentType contentType) throws IOException {
++    public static List<MultipartPart> parse(byte[] body, MultipartContentType contentType) throws IOException {
++        String boundary = extractBoundary(contentType.getHeader());
++        if (boundary == null || boundary.isEmpty() || boundary.length() > 70 ||
++                boundary.chars().anyMatch(c -> c < 32 || c > 126)) {
++            throw new IOException("Missing or invalid multipart boundary");
++        }
++        byte[] opening = ("--" + boundary).getBytes(StandardCharsets.US_ASCII);
++        byte[] delimiter = ("\r\n--" + boundary).getBytes(StandardCharsets.US_ASCII);
++        byte[] headerEnd = "\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
++        byte[] crlf = "\r\n".getBytes(StandardCharsets.US_ASCII);
++        byte[] close = "--".getBytes(StandardCharsets.US_ASCII);
++        if (!matches(body, 0, opening)) throw new IOException("Missing initial multipart boundary");
++        int pos = opening.length;
++        List<MultipartPart> parts = new ArrayList<>();
++        while (true) {
++            if (matches(body, pos, close) &&
++                    (pos + 2 == body.length || matches(body, pos + 2, crlf))) return parts;
++            if (!matches(body, pos, crlf)) throw new IOException("Malformed multipart delimiter");
++            pos += 2;
++            int headersEnd = indexOf(body, headerEnd, pos);
++            if (headersEnd < 0 || headersEnd - pos > 64 * 1024) throw new IOException("Invalid multipart headers");
++            Map<String, String> headers = parseHeaders(new String(body, pos, headersEnd - pos, StandardCharsets.UTF_8));
++            if (!headers.containsKey("content-disposition")) throw new IOException("Missing multipart Content-Disposition");
++            int start = headersEnd + headerEnd.length;
++            int next = indexOf(body, delimiter, start);
++            while (next >= 0) {
++                int after = next + delimiter.length;
++                if (matches(body, after, crlf) || (matches(body, after, close) &&
++                        (after + 2 == body.length || matches(body, after + 2, crlf)))) break;
++                next = indexOf(body, delimiter, next + 1);
++            }
++            if (next < 0) throw new IOException("Missing multipart closing boundary");
++            parts.add(new MultipartPart(headers, Arrays.copyOfRange(body, start, next)));
++            pos = next + delimiter.length;
++        }
++    }
+ 
+-        List<MultipartPart> parts = new ArrayList<>();
+-        String boundary = extractBoundary(contentType.getHeader());
+-        if (boundary == null) {
+-            throw new IllegalArgumentException("No boundary found.");
++    private static int indexOf(byte[] body, byte[] needle, int start) {
++        for (int i = start; i <= body.length - needle.length; i++) {
++            if (matches(body, i, needle)) return i;
+         }
++        return -1;
++    }
+ 
+-        //byte[] bodyBytes = readAllBytes(inputStream, contentLength);
+-        String body = new String(bodyBytes, contentType.getCharset());
+-
+-        String delimiter = "--" + boundary;
+-        String[] rawParts = body.split(delimiter);
+-
+-        for (String rawPart : rawParts) {
+-            if (rawPart.equals("--") || rawPart.trim().isEmpty()) {
+-                continue;
+-            }
+-
+-            int headerEnd = rawPart.indexOf("\r\n\r\n");
+-            if (headerEnd == -1) continue;
+-
+-            String headerSection = rawPart.substring(0, headerEnd);
+-            String bodySection = rawPart.substring(headerEnd + 4);
+-
+-            Map<String, String> headers = parseHeaders(headerSection);
+-
+-            // Remove trailing CRLF
+-            byte[] partBody = bodySection
+-                    .replaceFirst("\r\n$", "")
+-                    .getBytes(contentType.getCharset());
+-
+-            parts.add(new MultipartPart(headers, partBody));
+-        }
+-
+-        return parts;
++    private static boolean matches(byte[] body, int start, byte[] needle) {
++        if (start < 0 || start > body.length - needle.length) return false;
++        for (int i = 0; i < needle.length; i++) if (body[start + i] != needle[i]) return false;
++        return true;
+     }
+ 
+     private static String extractBoundary(String contentType) {
+-        if (contentType == null) return null;
+-
+-        for (String param : contentType.split(";")) {
+-            param = param.trim();
+-            if (param.startsWith("boundary=")) {
+-                return param.substring("boundary=".length());
++        for (String part : contentType.split(";")) {
++            int eq = part.indexOf('=');
++            if (eq > 0 && part.substring(0, eq).trim().equalsIgnoreCase("boundary")) {
++                String value = part.substring(eq + 1).trim();
++                if (value.startsWith("\"") && value.endsWith("\"") && value.length() >= 2) {
++                    value = value.substring(1, value.length() - 1);
++                }
++                return value;
+             }
+         }
+         return null;
+     }
+ 
+-    private static Map<String, String> parseHeaders(String headerSection) {
++    private static Map<String, String> parseHeaders(String headerSection) throws IOException {
+         Map<String, String> headers = new HashMap<>();
+-        String[] lines = headerSection.split("\r\n");
+-
+-        for (String line : lines) {
+-            int idx = line.indexOf(":");
+-            if (idx > 0) {
+-                String name = line.substring(0, idx).trim().toLowerCase();
+-                String value = line.substring(idx + 1).trim();
+-                headers.put(name, value);
++        for (String line : headerSection.split("\r\n")) {
++            int colon = line.indexOf(':');
++            if (colon <= 0) throw new IOException("Malformed multipart header");
++            String name = line.substring(0, colon).trim().toLowerCase(Locale.ROOT);
++            if (headers.putIfAbsent(name, line.substring(colon + 1).trim()) != null) {
++                throw new IOException("Duplicate multipart header");
+             }
+         }
+-
+         return headers;
+     }
+ }
