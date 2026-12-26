@@ -18,31 +18,38 @@ package com.crazedout.ronah.api;
  * mail: info@crazedout.com
  */
 
+import com.crazedout.ronah.Repository;
 import com.crazedout.ronah.annotation.GET;
 import com.crazedout.ronah.request.HttpRequest;
-import com.crazedout.ronah.service.*;
-import com.crazedout.ronah.Repository;
+import com.crazedout.ronah.service.AutoRegisterService;
+import com.crazedout.ronah.service.Service;
 
 public final class APIService extends AutoRegisterService {
 
     @Override
-    public String getName(){
+    public String getName() {
         return "APIService";
     }
 
-    @GET(path="/api", response="text/html", enforceParams = false)
-    public void getAPI(HttpRequest request){
-        String html = "";
-        if(request.getParameter("path")!=null){
-            Service s = Repository.getInstance().getServiceByPath(request.getParameter("path"));
-            assert s != null;
-            html+= APIFactory.getHTML(s.getClass(),request.getParameter("path"));
-        }else{
-            for(Service s: Repository.getServices()) {
-                if(s == this) continue;
-                html+= APIFactory.getHTML(s.getClass());
+    @GET(path = "/api", response = "text/html", enforceParams = false)
+    public void getAPI(HttpRequest request) {
+        String path = request.getParameter("path");
+        String head = APIFactory.getHead(getClass());
+        String tail = APIFactory.getTail(getClass());
+        StringBuilder html = new StringBuilder(head);
+        // Copy the current registration list; the registry itself remains owned by Ronah.
+        Service[] services = Repository.getServices().toArray(Service[]::new);
+        for (Service service : services) {
+            if (service != null && !(service instanceof APIService) && service.isActive()) {
+                html.append(APIFactory.render(service, path));
             }
         }
-        request.getResponse().ok(APIFactory.getHead(getClass())+html+APIFactory.getTail(getClass())).send();
+        html.append(tail);
+        var response = request.getResponse();
+        response.addHeader("Content-Security-Policy", APIFactory.contentSecurityPolicy(head, tail));
+        response.addHeader("Cache-Control", "no-store");
+        response.addHeader("Referrer-Policy", "no-referrer");
+        response.addHeader("X-Content-Type-Options", "nosniff");
+        response.ok(html.toString()).send();
     }
 }
